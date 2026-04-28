@@ -5,6 +5,27 @@ import json
 import wave as wave_mod
 from contextlib import aclosing
 
+import numpy as np
+
+
+def _fade_in_pcm16_b64(b64_pcm16: str, fade_samples: int = 256) -> str:
+    """Apply a short linear fade-in to leading PCM16 samples.
+
+    base64 PCM16 → np.int16 → multiply first ``fade_samples`` by a
+    linear ramp 0→1 → base64. Masks Code2Wav vocoder initial transient
+    at chunk boundary. Pass-through if shorter than ``fade_samples``.
+    """
+    raw = base64.b64decode(b64_pcm16)
+    if len(raw) < 4:
+        return b64_pcm16
+    samples = np.frombuffer(raw, dtype=np.int16).copy()
+    n = min(fade_samples, len(samples))
+    if n <= 1:
+        return b64_pcm16
+    ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+    samples[:n] = (samples[:n].astype(np.float32) * ramp).astype(np.int16)
+    return base64.b64encode(samples.tobytes()).decode()
+
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.engine.protocol import ErrorResponse
 from vllm.utils import random_uuid
@@ -224,6 +245,18 @@ class OmniRealtimeConnection(RealtimeConnection):
                         full_text += content
                         await self.send(ResponseAudioTranscriptDelta(delta=content))
                     elif modality == "audio":
+                        # Mask Code2Wav per-chunk vocoder initial transient
+                        # (audible "click" at every chunk boundary). Direct
+                        # measurement: each audio chunk's first sample lands
+                        # at ~18,770 (PCM16) regardless of preceding context,
+                        # so a short linear fade-in on the leading samples
+                        # ramps the spike out without altering the rest of
+                        # the chunk. Root-cause fix would be Code2Wav-side
+                        # cache-based streaming (cf. stepaudio2.token2wav
+                        # ``flow.setup_cache`` + ``flow.inference_chunk``);
+                        # this is a transport-level workaround until that
+                        # protocol change is agreed with upstream.
+                        content = _fade_in_pcm16_b64(content, fade_samples=256)
                         await self.send(ResponseAudioDelta(delta=content))
 
         except asyncio.CancelledError:

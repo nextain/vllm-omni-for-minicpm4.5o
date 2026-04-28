@@ -271,3 +271,6 @@ tests/.ci_generated/
 # fork-internal (not for upstream PR)
 .agents/
 .users/
+
+# fork-internal Layer-2 review skill (not for upstream PR)
+.claude/skills/upstream-pr-review-vllm-omni/

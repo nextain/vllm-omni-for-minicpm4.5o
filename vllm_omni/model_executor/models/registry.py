@@ -123,6 +123,34 @@ _OMNI_MODELS = {
         "mimo_audio_code2wav",
         "MiMoAudioToken2WavForConditionalGenerationVLLM",
     ),
+    ## MiniCPM-o 4.5 (3-stage Thinker → Talker → Code2Wav)
+    # "MiniCPMO" overrides vllm's built-in MiniCPMO4_5 to load our multi-stage
+    # pipeline instead of single-model fallback.
+    "MiniCPMO": (
+        "minicpm_o",
+        "minicpm_o",
+        "MiniCPMOForConditionalGeneration",
+    ),
+    "MiniCPMOForConditionalGeneration": (
+        "minicpm_o",
+        "minicpm_o",
+        "MiniCPMOForConditionalGeneration",
+    ),
+    "MiniCPMOThinkerForConditionalGeneration": (
+        "minicpm_o",
+        "minicpm_o_thinker",
+        "MiniCPMOThinkerForConditionalGeneration",
+    ),
+    "MiniCPMOTalkerForConditionalGeneration": (
+        "minicpm_o",
+        "minicpm_o_talker",
+        "MiniCPMOTalkerForConditionalGeneration",
+    ),
+    "MiniCPMOCode2Wav": (
+        "minicpm_o",
+        "minicpm_o_code2wav",
+        "MiniCPMOCode2Wav",
+    ),
     ## glm_image
     "GlmImageForConditionalGeneration": (
         "glm_image",

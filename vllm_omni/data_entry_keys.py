@@ -55,6 +55,11 @@ class Embeddings(TypedDict, total=False):
     voice: torch.Tensor
     speech_feat: torch.Tensor
     thinker_reply: torch.Tensor
+    # Transient prefill→decode queue used by the minicpm_o talker
+    # ([remaining_conditioning_positions, hidden_dim]). Lives under
+    # ``embed`` so the framework's tuple-keyed gpu_resident_buffer_keys
+    # can keep it on GPU across decode steps.
+    trailing_conditioning: torch.Tensor
 
 
 class Codes(TypedDict, total=False):
@@ -102,6 +107,11 @@ class OmniPayload(TypedDict, total=False):
     mtp_inputs: tuple[torch.Tensor, torch.Tensor]
     speaker: Any
     language: Any
+    # Voice-clone reference (base64 WAV string) carried across the
+    # talker→code2wav inter-stage payload. Currently emitted by the
+    # minicpm_o pipeline. ``Any`` matches the ``speaker`` / ``language``
+    # neighbours.
+    ref_audio: Any
     request_id: str
 
 

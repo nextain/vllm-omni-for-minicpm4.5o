@@ -146,6 +146,24 @@ class MiniCPMOCode2Wav(nn.Module):
                 "flow model, falling back to 192."
             )
 
+        # Stream cache infra (mirrors stepaudio2.token2wav.Token2wav constants).
+        # CosyVoice2 mel rate is 50 Hz @ 24 kHz wave → 480 samples / mel frame.
+        # mel_cache_len=8 keeps 160 ms of mel context across chunk boundaries
+        # for HiFi-GAN; source/speech caches scale to that mel cache.
+        # speech_window is a Hamming overlap window for crossfade in
+        # ``fade_in_out``.
+        self.__dict__["_mel_cache_len"] = 8
+        self.__dict__["_source_cache_len"] = 8 * 480
+        _hw_np = np.hamming(2 * 8 * 480).astype(np.float32)
+        self.__dict__["_speech_window"] = torch.from_numpy(_hw_np)  # CPU; moved on first forward
+        # Per-request streaming state, keyed by ``request_id``:
+        #   value = {"flow_cache": dict, "hift_cache": dict, "spk_emb": tensor,
+        #            "prompt_mels_len": int}
+        # Built lazily on the first chunk (when request_id appears for the
+        # first time and voice_cache is set / default), updated in-place per
+        # chunk, and dropped when ``last_chunk=True`` is passed.
+        self.__dict__["_stream_caches"] = {}
+
         # Load HiFi-GAN vocoder (strips 'generator.' prefix from checkpoint keys)
         hift = HiFTGenerator()
         hift_ckpt = torch.load(hift_pt, map_location=device, weights_only=True)
@@ -431,13 +449,16 @@ class MiniCPMOCode2Wav(nn.Module):
         n_timesteps: int = 10,
         left_context_size: int = 0,
         voice_cache: dict | None = None,
+        request_id: str | None = None,
+        last_chunk: bool = False,
     ) -> torch.Tensor:
         """Convert s3tokenizer codec tokens to audio waveform.
 
         Args:
             codes:       [batch, seq_len] — audio token IDs from Talker
             n_timesteps: Diffusion steps for the flow model (default 10)
-            left_context_size: Number of frames to preserve from previous chunk (for streaming)
+            left_context_size: Number of frames preserved from previous chunk
+                (only used by the legacy sync streaming path).
             voice_cache: Optional dict for reference-audio voice cloning. Keys:
                 - ``prompt_speech_tokens``: int32 ``[1, T_tok]``
                 - ``prompt_speech_tokens_lens``: int32 ``[1]``
@@ -445,12 +466,18 @@ class MiniCPMOCode2Wav(nn.Module):
                 - ``prompt_mels_lens``: int32 ``[1]``
                 - ``spk_emb``:       float ``[1, spk_dim]``
                 When provided, replaces the default empty-prompt + frozen
-                ``female_spk_embedding`` conditioning. Tensors are CPU-allocated
-                here; this method moves them to ``device`` per call (mirrors the
-                ``_spk_embed`` ``__dict__`` storage trick used to keep state out
-                of vllm's ``state_dict``). Built once at session start in
-                ``omni_connection.py`` and threaded through
-                ``runtime_additional_information``.
+                ``female_spk_embedding`` conditioning.
+            request_id: Per-request key for the cache-based streaming path. If
+                supplied (and we have a voice_cache to seed the prompt), the
+                forward routes through ``flow.setup_cache`` (first chunk) +
+                ``flow.inference_chunk`` (per chunk) + HiFi-GAN with cached
+                mel/source/speech and a Hamming overlap fade between chunks
+                — mirroring ``stepaudio2.token2wav.Token2wav.stream``. This
+                eliminates the per-chunk vocoder transient at the boundary
+                that produced an audible "tok-tok" click in the legacy
+                ``left_context_size`` workaround. ``None`` → legacy path.
+            last_chunk: When True (paired with ``request_id``), emits the
+                trailing speech tail and drops the per-request cache.
 
         Returns:
             waveform: [batch, 1, audio_len]
@@ -530,6 +557,164 @@ class MiniCPMOCode2Wav(nn.Module):
             vc_prompt_feat_len = None
             vc_spk_emb = None
 
+        # ════════════════════════════════════════════════════════════════
+        # Streaming path (cache-based): setup_cache + inference_chunk +
+        # HiFi-GAN with mel/source/speech caches + Hamming overlap fade.
+        # Mirrors stepaudio2.token2wav.Token2wav.stream so the vocoder
+        # hidden state survives across chunks — chunk boundary becomes
+        # seamless (no per-chunk transient click).
+        #
+        # Triggered when caller supplies a ``request_id``. The previous
+        # left_context_size workaround stays as the legacy fallback below
+        # for sync (non-streaming) callers.
+        # ════════════════════════════════════════════════════════════════
+        if request_id is not None:
+            from stepaudio2.token2wav import fade_in_out
+
+            streams = self.__dict__["_stream_caches"]
+            mel_cache_len = self.__dict__["_mel_cache_len"]
+            source_cache_len = self.__dict__["_source_cache_len"]
+            speech_window = self.__dict__["_speech_window"]
+            if speech_window.device != device:
+                speech_window = speech_window.to(device)
+                self.__dict__["_speech_window"] = speech_window
+
+            state = streams.get(request_id)
+            if state is None:
+                # First chunk for this request — initialize caches.
+                if vc_prompt_token is not None:
+                    prompt_token = vc_prompt_token
+                    prompt_feat = vc_prompt_feat
+                    spk_emb = vc_spk_emb
+                else:
+                    prompt_token = torch.zeros(1, 0, dtype=torch.int32, device=device)
+                    prompt_feat = torch.zeros(1, 0, 80, dtype=dtype, device=device)
+                    spk_emb = _spk_embed.to(dtype=dtype, device=device)
+
+                # right_pad: 3 silence tokens (4218 = CosyVoice2 silence id);
+                # matches stepaudio2 stream setup, smooths prompt→generated
+                # boundary.
+                right_pad = torch.ones(1, 3, dtype=torch.int32, device=device) * 4218
+                with torch.inference_mode():
+                    flow_cache = flow.setup_cache(
+                        torch.cat([prompt_token, right_pad], dim=1),
+                        prompt_feat,
+                        spk_emb,
+                        n_timesteps=n_timesteps,
+                    )
+                num_mels = prompt_feat.shape[2] if prompt_feat.shape[1] > 0 else 80
+                state = {
+                    "flow_cache": flow_cache,
+                    "hift_cache": {
+                        "mel": torch.zeros(1, num_mels, 0, dtype=torch.float32, device=device),
+                        "source": torch.zeros(1, 1, 0, dtype=torch.float32, device=device),
+                        "speech": torch.zeros(1, 0, dtype=torch.float32, device=device),
+                    },
+                    "spk_emb": spk_emb,
+                    "prompt_mels_len": int(prompt_feat.shape[1]),
+                }
+                streams[request_id] = state
+
+            stream_results: list[torch.Tensor] = []
+            for i in range(codes.shape[0]):
+                token = codes[i : i + 1].to(dtype=torch.int32)
+                if token.shape[1] == 0:
+                    stream_results.append(torch.zeros(1, 0, dtype=torch.float32, device=device))
+                    continue
+
+                with torch.inference_mode():
+                    chunk_mel, state["flow_cache"] = flow.inference_chunk(
+                        token=token,
+                        spk=state["spk_emb"],
+                        cache=state["flow_cache"],
+                        last_chunk=last_chunk,
+                        n_timesteps=n_timesteps,
+                    )
+
+                    # Truncate attention caches to ``prompt_mels_len + 100``
+                    # so they don't grow unbounded across long streams
+                    # (matches stepaudio2 stream truncation).
+                    prompt_mels_len = state["prompt_mels_len"]
+                    fc = state["flow_cache"]
+                    if fc["estimator_att_cache"].shape[4] > (prompt_mels_len + 100):
+                        fc["estimator_att_cache"] = torch.cat(
+                            [
+                                fc["estimator_att_cache"][:, :, :, :, :prompt_mels_len],
+                                fc["estimator_att_cache"][:, :, :, :, -100:],
+                            ],
+                            dim=4,
+                        )
+                    if fc["conformer_att_cache"].shape[3] > (prompt_mels_len + 100):
+                        fc["conformer_att_cache"] = torch.cat(
+                            [
+                                fc["conformer_att_cache"][:, :, :, :prompt_mels_len, :],
+                                fc["conformer_att_cache"][:, :, :, -100:, :],
+                            ],
+                            dim=3,
+                        )
+                    state["flow_cache"] = fc
+
+                    # HiFi-GAN with cached mel / source / speech for boundary
+                    # continuity. fade_in_out applies a Hamming overlap blend
+                    # between the previous chunk's tail and this chunk's head.
+                    mel_cached = state["hift_cache"]["mel"]
+                    source_cached = state["hift_cache"]["source"]
+                    speech_cached = state["hift_cache"]["speech"]
+
+                    mel = torch.cat([mel_cached, chunk_mel], dim=2)
+                    speech, source = hift(mel, source_cached)
+                    if isinstance(speech, tuple):
+                        speech = speech[0]
+                    if speech.ndim == 1:
+                        speech = speech.unsqueeze(0)
+                    if isinstance(source, tuple):
+                        source = source[0]
+
+                    if speech_cached.shape[-1] > 0:
+                        speech = fade_in_out(speech, speech_cached, speech_window)
+
+                    is_first_chunk = speech_cached.shape[-1] == 0
+
+                    state["hift_cache"] = {
+                        "mel": mel[..., -mel_cache_len:].clone().detach(),
+                        "source": source[:, :, -source_cache_len:].clone().detach(),
+                        "speech": speech[:, -source_cache_len:].clone().detach(),
+                    }
+
+                    if not last_chunk:
+                        if is_first_chunk:
+                            # First chunk: pad silence at start, drop tail
+                            # (next chunk's fade_in will provide continuity).
+                            silence = torch.zeros(
+                                1, source_cache_len, device=speech.device, dtype=speech.dtype
+                            )
+                            speech = torch.cat([silence, speech[:, :-source_cache_len]], dim=1)
+                        else:
+                            # Non-first non-last: drop tail (next fade compensates).
+                            speech = speech[:, :-source_cache_len]
+
+                stream_results.append(speech.to(dtype=torch.float32))
+
+            if last_chunk:
+                streams.pop(request_id, None)
+
+            if not stream_results:
+                return codes.new_zeros(codes.shape[0], 1, 0, dtype=torch.float32)
+
+            # Pad ragged sequences and stack to [batch, 1, audio_len]
+            max_len = max(s.shape[-1] for s in stream_results)
+            padded = []
+            for s in stream_results:
+                if s.shape[-1] < max_len:
+                    pad = torch.zeros(1, max_len - s.shape[-1], device=s.device, dtype=s.dtype)
+                    s = torch.cat([s, pad], dim=1)
+                padded.append(s)
+            return torch.stack(padded, dim=0)  # [batch, 1, audio_len]
+
+        # ════════════════════════════════════════════════════════════════
+        # Legacy sync path (left_context_size workaround) — kept as
+        # fallback for non-streaming callers.
+        # ════════════════════════════════════════════════════════════════
         # CosyVoice2 flow.inference() requires batch_size == 1
         results: list[torch.Tensor] = []
         for i in range(codes.shape[0]):

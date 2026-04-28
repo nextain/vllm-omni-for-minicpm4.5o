@@ -598,6 +598,10 @@ def talker2code2wav_async_chunk(
                 "meta": {
                     "left_context_size": 0,
                     "finished": torch.tensor(True, dtype=torch.bool),
+                    # Cache-based streaming: signal end so Code2Wav drops
+                    # the per-request flow/HiFt cache and emits the tail.
+                    "request_id": request_id,
+                    "last_chunk": True,
                 },
             }
         # No pending tokens and not finished — nothing to emit yet
@@ -636,6 +640,11 @@ def talker2code2wav_async_chunk(
         "meta": {
             "left_context_size": left_context_count,
             "finished": torch.tensor(finished, dtype=torch.bool),
+            # Cache-based streaming: per-request key for Code2Wav's
+            # flow.setup_cache + flow.inference_chunk path. ``last_chunk``
+            # tells Code2Wav this is the tail (emit hift trailing, drop cache).
+            "request_id": request_id,
+            "last_chunk": bool(finished),
         },
     }
 

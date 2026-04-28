@@ -390,8 +390,13 @@ class MiniCPMOForConditionalGeneration(
                 #                                  cloning, mirrors the
                 #                                  speaker/language pattern
                 meta = info.get("meta") or {}
+                request_id: str | None = None
+                last_chunk: bool = False
                 if isinstance(meta, dict):
                     left_context_size = int(meta.get("left_context_size", 0))
+                    rid = meta.get("request_id")
+                    request_id = rid if isinstance(rid, str) else None
+                    last_chunk = bool(meta.get("last_chunk", False))
                 ref_audio = info.get("ref_audio")
                 if ref_audio:
                     try:
@@ -407,6 +412,8 @@ class MiniCPMOForConditionalGeneration(
                 codes,
                 left_context_size=left_context_size,
                 voice_cache=voice_cache,
+                request_id=request_id,
+                last_chunk=last_chunk,
             )
             return list(wavs.unbind(dim=0))
 

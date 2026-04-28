@@ -1,0 +1,98 @@
+# vllm-omni-specific rubric — derived from project-understanding.md + ai-slop-rejections.md
+# Layer 1 의 generic rubric 외 추가. *human-curated*. 자동 generalization 결과 아님.
+#
+# ID 명명: VLLM-OMNI-<NUMBER>. immutable, deprecation only.
+
+version: "1.0"
+items:
+
+  # ════════ 직접 maintainer feedback 으로부터 (PR #2487) ════════
+
+  - id: VLLM-OMNI-1
+    title: "Side-model 변경 (mammoth_moda2 / qwen* / mimo_audio / diffusion) PR scope 외"
+    evidence: "git diff --name-only $TARGET..$HEAD | grep -E 'models/(mammoth_moda2|qwen3_omni|qwen3_tts|qwen2_5_omni|mimo_audio)/|diffusion/'"
+    pass: "side-model 파일 변경 없음 OR 명시적으로 PR purpose 에 포함됨"
+    fail_signals:
+      - "models/mammoth_moda2/ 또는 models/qwen3_omni/ 등 sibling 파일 modified"
+      - "diffusion/ 변경"
+    severity: blocker
+    source_evidence: "PR #2487 hsliuustc0106 명시 'this file looks irrelavent to the goal of this PR' x3"
+    fix_template: "Side-model 변경을 별도 PR 으로 분리. 또는 기존 fork main 에서 cherry-pick 시 제외."
+
+  - id: VLLM-OMNI-2
+    title: "Stage config single-GPU 경로 존재 (codex P1)"
+    evidence: "stage_configs/<model>*.yaml 중 모든 stage 가 device 0 으로 매핑 가능한 yaml 1+"
+    pass: "single-GPU 호환 yaml 1+ 존재"
+    fail_signals:
+      - "default minicpmo.yaml 등이 'devices: \"1\"' 으로 다른 stage 매핑 → 1-GPU 환경에서 시작 불가"
+    severity: major
+    source_evidence: "PR #2487 codex bot P1 'Keep minicpmo.yaml runnable on a single GPU'"
+    fix_template: "default yaml 의 모든 stage 를 device 0 으로. 2-GPU 는 별도 yaml (minicpmo_48gb_2gpu.yaml 등)."
+
+  - id: VLLM-OMNI-3
+    title: "Async-chunk overlap 처리 (left_context_size) 정상 (codex P1)"
+    evidence: "talker2code2wav_async_chunk 가 left_context_size 를 emit, code2wav 가 consume"
+    pass: "left_context_size meta path 양쪽 producer/consumer 정합"
+    fail_signals:
+      - "code2wav 가 full window decode (overlap 무시)"
+    severity: major
+    source_evidence: "PR #2487 codex bot P1 'Pass left_context_size through MiniCPM-o code2wav path'"
+    fix_template: "Producer 가 meta.left_context_size 발행, consumer 가 좌측 trim 후 emit."
+
+  - id: VLLM-OMNI-4
+    title: "Model registry consistency — 기존 entries 제거 안함 (codex P2)"
+    evidence: "git diff vllm_omni/model_executor/models/registry.py | grep '^-.*OmniVoice\\|^-.*OmniGeneration'"
+    pass: "registry 의 기존 entries removed 없음 (only added)"
+    fail_signals:
+      - "기존 model entry (OmniVoiceModel, etc.) git diff 에서 deleted"
+    severity: major
+    source_evidence: "PR #2487 codex bot P2 'Re-add OmniVoiceModel to _OMNI_MODELS'"
+    fix_template: "기존 entries 보존. 새 model 만 add."
+
+  # ════════ project-understanding.md 의 명시 contract ════════
+
+  - id: VLLM-OMNI-5
+    title: "Model directory layout 표준 따름 (adding_omni_model.md)"
+    evidence: "models/<model>/{__init__.py, <model>.py, <model>_<stageN>.py} + stage_input_processors/<model>.py + stage_configs/<model>.yaml 존재"
+    pass: "공식 directory pattern 일치"
+    fail_signals:
+      - "stage 분리 없이 단일 model.py 에 multi-stage logic 통합"
+      - "stage_input_processors 없음"
+      - "stage_configs YAML 없음"
+    severity: major
+    source_evidence: "docs/contributing/model/adding_omni_model.md §2.1"
+    fix_template: "Standard layout 으로 refactor. stage 별 file 분리."
+
+  - id: VLLM-OMNI-6
+    title: "Model registry 등록 (registry.py)"
+    evidence: "models/registry.py 에 새 model 의 ConditionalGeneration entry"
+    pass: "registry entry 존재 + lazy-loadable"
+    fail_signals: ["registry 에 추가 안됨", "non-lazy import → registry import 시점에 model 의 모든 의존성 로드"]
+    severity: blocker
+    source_evidence: "docs/contributing/model/adding_omni_model.md §5"
+
+  - id: VLLM-OMNI-7
+    title: "PR title 이 vllm-omni convention ([Tag] prefix)"
+    evidence: "PR title regex match: ^\\[(Model|Bugfix|Refactor|Feature|Docs|Chore|CI|Perf|...)\\]"
+    pass: "[Tag] prefix"
+    fail_signals:
+      - "conventional-commits 형식 (`feat:`, `fix(scope):`) — vllm-omni 표준 아님"
+    severity: minor
+    source_evidence: "최근 closed/merged PR titles 의 표준 패턴"
+    fix_template: "PR title 을 [Model], [Bugfix] 등 vllm-omni prefix 로."
+
+  - id: VLLM-OMNI-8
+    title: "Tests 위치 표준 (tests/e2e/offline_inference + tests/model_executor/models)"
+    evidence: "tests/e2e/offline_inference/test_<model>.py + tests/model_executor/models/<model>/ 존재"
+    pass: "양쪽 path 에 test 존재"
+    fail_signals: ["e2e test 없음", "model_executor/models/<model>/ 단위 test 없음"]
+    severity: major
+    source_evidence: "docs/contributing/model/adding_omni_model.md §8"
+
+  - id: VLLM-OMNI-9
+    title: "CI stage config (load_format: dummy 등) 별도 제공"
+    evidence: "tests/e2e/stage_configs/<model>_ci.yaml 또는 동등"
+    pass: "CI 용 light-weight stage config 존재"
+    fail_signals: ["CI config 없음 → CI 가 actual model weights 다운로드 시도"]
+    severity: minor
+    source_evidence: "최근 PR 중 [CI] tag 의 'load_format: dummy' 패턴"

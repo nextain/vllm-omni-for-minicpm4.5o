@@ -1,0 +1,28 @@
+# Fork-internal noise paths — Layer 1 의 SCOPE-3 가 참조.
+# 이 fork 안에 있지만 upstream PR 에 포함되면 안 되는 file paths.
+
+paths:
+  # AI agent context — fork-only
+  - ".agents/"
+  - ".users/"
+  - "MEMORY.md"
+
+  # Fork meta-files
+  - "CLAUDE.md"
+  - "README.ko.md"
+  - "README.upstream.md"
+
+  # Fork-only docs / examples
+  - "examples/online_serving/minicpm_o/BENCHMARK.ko.md"
+  - "examples/online_serving/minicpm_o/README.ko.md"
+  - "ref/omni_duplex_v1/"
+
+  # Fork-only tools
+  - "tools/diagnose_device_isolation.py"
+  - "tools/ko_finetune/"  # 이미 별도 sister repo (nextain/minicpm-o-4_5-ko-flow)
+
+  # Lock files (project decision: include or exclude)
+  - "uv.lock"
+
+  # Local serve scripts (이번 세션에 만든)
+  - "serve.sh"

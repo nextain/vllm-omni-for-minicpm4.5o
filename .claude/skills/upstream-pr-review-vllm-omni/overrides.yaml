@@ -1,0 +1,15 @@
+# Layer 1 audit override — disable / sticky-pass / severity change.
+# 비어있는 상태로 시작. 사용자가 수동 추가.
+
+overrides: []
+
+# 형식 예:
+# overrides:
+#   - id: AISLOP-3
+#     action: disable
+#     reason: "Draft PR — rubric IDs intentionally visible"
+#     last_confirmed_pr: "2026-04-28"
+#   - id: SCOPE-2
+#     action: severity_change
+#     new_severity: minor
+#     reason: "Project's stated pattern is large model-addition PRs"

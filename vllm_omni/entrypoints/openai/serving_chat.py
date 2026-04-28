@@ -257,6 +257,18 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
                 chat_template_kwargs = request.chat_template_kwargs or {}
                 chat_template_kwargs.update(reasoning_effort=request.reasoning_effort)
 
+                # OMNI: Pop sidechannel fields (e.g. ``ref_audio`` for
+                # MiniCPM-o voice cloning) before chat-template render —
+                # otherwise Jinja sees a base64 WAV string and either
+                # blows up the rendered prompt or trips render guards.
+                # We forward popped fields to engine_prompt[
+                # "additional_information"] below, the same path other
+                # TTS models use (see serving_speech.py).
+                _omni_extra_additional_info: dict = {}
+                _ra = chat_template_kwargs.pop("ref_audio", None)
+                if _ra:
+                    _omni_extra_additional_info["ref_audio"] = [_ra]
+
                 # Merge chat_template_kwargs with defaults
                 merged_template_kwargs = self._prepare_extra_chat_template_kwargs(
                     chat_template_kwargs,
@@ -277,6 +289,16 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
                     documents=getattr(request, "documents", None),
                     add_special_tokens=request.add_special_tokens,
                 )
+                # OMNI: Inject sidechannel fields (popped above) into
+                # engine_prompts' ``additional_information`` so the engine
+                # forwards them to the model (e.g. minicpm_o code2wav
+                # builds a per-session voice cache from ``ref_audio``).
+                if _omni_extra_additional_info:
+                    for _ep in engine_prompts:
+                        if isinstance(_ep, dict):
+                            _ep.setdefault("additional_information", {}).update(
+                                _omni_extra_additional_info
+                            )
             else:
                 should_include_tools = tool_dicts is not None
                 conversation, engine_prompts = self.openai_serving_render._make_request_with_harmony(

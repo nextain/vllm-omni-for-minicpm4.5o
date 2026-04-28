@@ -140,13 +140,15 @@ class OmniRealtimeConnection(RealtimeConnection):
         abort_id = f"chatcmpl-{pre_uuid}"
 
         # Voice-clone reference: forward ``session.update.ref_audio``
-        # (base64 WAV) as a first-class field on the ChatCompletionRequest.
-        # serving_chat.py reads it via ``getattr(request, "ref_audio", ...)``
-        # — same pattern as ``speaker`` / ``language``. Validate up-front
-        # so a bad payload surfaces as a structured Realtime error event
-        # rather than failing silently mid-stream.
+        # (base64 WAV) via ``chat_template_kwargs``. The vllm 0.19+
+        # ChatCompletionRequest doesn't carry a first-class ``ref_audio``
+        # field, so we use the standard ``chat_template_kwargs`` carry
+        # (already used for ``use_tts_template``). OmniOpenAIServingChat
+        # pops ``ref_audio`` from chat_template_kwargs in its preprocess
+        # path and writes it to ``engine_prompt["additional_information"]``
+        # — the same path other TTS models use to forward model params
+        # (see serving_speech.py for MOSS-TTS-Nano / Qwen3-TTS).
         chat_template_kwargs: dict = {"use_tts_template": True}
-        ref_audio_kwarg: dict = {}
         ref_audio = self._session_config.get("ref_audio")
         if isinstance(ref_audio, str) and ref_audio:
             from vllm_omni.utils.ref_audio import (
@@ -164,7 +166,7 @@ class OmniRealtimeConnection(RealtimeConnection):
                 await self.send_error(f"Invalid ref_audio: {e}")
                 await self.send(ResponseDone())
                 return
-            ref_audio_kwarg["ref_audio"] = ref_audio
+            chat_template_kwargs["ref_audio"] = ref_audio
 
         request = ChatCompletionRequest(
             model=self.serving.model_config.model,
@@ -175,7 +177,6 @@ class OmniRealtimeConnection(RealtimeConnection):
             max_tokens=self._session_config.get("max_response_output_tokens", None),
             chat_template_kwargs=chat_template_kwargs,
             request_id=pre_uuid,
-            **ref_audio_kwarg,
         )
 
         try:

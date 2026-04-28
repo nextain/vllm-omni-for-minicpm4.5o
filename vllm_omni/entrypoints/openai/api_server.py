@@ -1324,9 +1324,27 @@ async def streaming_video_chat(websocket: WebSocket):
 
 @router.websocket("/v1/realtime")
 async def realtime_websocket(websocket: WebSocket):
-    """WebSocket endpoint for OpenAI-style realtime interactions."""
+    """WebSocket endpoint for OpenAI-style realtime interactions.
+
+    For omni chat services (full duplex audio + ref_audio voice clone),
+    swaps in OmniRealtimeConnection which adds response.create/cancel
+    event lifecycle and session.update.ref_audio handling.
+    """
     engine_client = getattr(websocket.app.state, "engine_client", None)
-    if engine_client is not None and getattr(engine_client, "async_chunk", False):
+    chat_service = getattr(websocket.app.state, "openai_serving_chat", None)
+    from vllm_omni.entrypoints.openai.serving_chat import OmniOpenAIServingChat as _OmniChatGate
+
+    is_omni_chat = isinstance(chat_service, _OmniChatGate)
+
+    # async_chunk gate (upstream commit 4124a1f85, 2026-04-18) blocks
+    # /v1/realtime when streaming chunked decode is enabled. For omni
+    # models the chunked output is exactly the full-duplex feature, so
+    # bypass for omni chat. Non-omni paths keep the upstream gate.
+    if (
+        engine_client is not None
+        and getattr(engine_client, "async_chunk", False)
+        and not is_omni_chat
+    ):
         await websocket.accept()
         await websocket.send_json(
             {
@@ -1347,7 +1365,14 @@ async def realtime_websocket(websocket: WebSocket):
         await websocket.send_json({"type": "error", "error": "Realtime API is not available", "code": "unsupported"})
         await websocket.close()
         return
-    connection = RealtimeConnection(websocket, serving)
+
+    if is_omni_chat:
+        from vllm_omni.entrypoints.openai.realtime.omni_connection import (
+            OmniRealtimeConnection,
+        )
+        connection = OmniRealtimeConnection(websocket, serving, chat_service)
+    else:
+        connection = RealtimeConnection(websocket, serving)
     await connection.handle_connection()
 
 

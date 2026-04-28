@@ -1,0 +1,129 @@
+# MiniCPM-o 4.5 — CI smoke-test stage config (single GPU, dummy weights).
+# Used by tests/e2e/offline_inference/test_minicpm_o.py.
+#
+# Mirrors dynin_omni_ci.yaml: single-GPU device 0 across all stages,
+# load_format: dummy avoids HF weights download in CI runners,
+# enforce_eager + small batch keeps peak memory low.
+
+async_chunk: false
+stage_args:
+  - stage_id: 0
+    stage_type: llm
+    runtime:
+      process: true
+      devices: "0"
+      max_batch_size: 1
+    engine_args:
+      model_stage: thinker
+      model_arch: MiniCPMOForConditionalGeneration
+      max_num_seqs: 1
+      worker_type: ar
+      scheduler_cls: vllm_omni.core.sched.omni_ar_scheduler.OmniARScheduler
+      gpu_memory_utilization: 0.5
+      enforce_eager: true
+      trust_remote_code: true
+      load_format: dummy
+      engine_output_type: latent
+      distributed_executor_backend: "mp"
+      enable_prefix_caching: false
+      max_num_batched_tokens: 1024
+      max_model_len: 1024
+      limit_mm_per_prompt: {video: 0}
+      tensor_parallel_size: 1
+    final_output: true
+    final_output_type: text
+    is_comprehension: true
+    preserve_multimodal: true
+    chat_template_kwargs:
+      use_tts_template: true
+    default_sampling_params:
+      temperature: 0.6
+      top_p: 0.95
+      top_k: 20
+      max_tokens: 64
+      seed: 42
+      detokenize: true
+      stop_token_ids: [151704]
+
+  - stage_id: 1
+    stage_type: llm
+    runtime:
+      process: true
+      devices: "0"
+      max_batch_size: 1
+    engine_args:
+      model_stage: talker
+      model_arch: MiniCPMOForConditionalGeneration
+      max_num_seqs: 1
+      worker_type: ar
+      scheduler_cls: vllm_omni.core.sched.omni_ar_scheduler.OmniARScheduler
+      hf_config_name: tts_config
+      gpu_memory_utilization: 0.1
+      enforce_eager: true
+      trust_remote_code: true
+      load_format: dummy
+      engine_output_type: latent
+      enable_prefix_caching: false
+      max_num_batched_tokens: 1024
+      max_model_len: 1024
+      distributed_executor_backend: "mp"
+      tensor_parallel_size: 1
+      limit_mm_per_prompt: {image: 0, video: 0, audio: 0}
+    engine_input_source: [0]
+    custom_process_input_func: vllm_omni.model_executor.stage_input_processors.minicpm_o.thinker2talker
+    default_sampling_params:
+      temperature: 0.8
+      top_p: 0.85
+      top_k: 25
+      max_tokens: 64
+      seed: 42
+      detokenize: false
+      stop_token_ids: [6561]
+
+  - stage_id: 2
+    stage_type: llm
+    runtime:
+      process: true
+      devices: "0"
+      max_batch_size: 1
+    engine_args:
+      model_stage: code2wav
+      model_arch: MiniCPMOForConditionalGeneration
+      max_num_seqs: 1
+      worker_type: generation
+      scheduler_cls: vllm_omni.core.sched.omni_generation_scheduler.OmniGenerationScheduler
+      enforce_eager: true
+      trust_remote_code: true
+      load_format: dummy
+      async_scheduling: false
+      enable_prefix_caching: false
+      engine_output_type: audio
+      gpu_memory_utilization: 0.05
+      distributed_executor_backend: "mp"
+      max_num_batched_tokens: 1024
+      tensor_parallel_size: 1
+      limit_mm_per_prompt: {image: 0, video: 0, audio: 0}
+    engine_input_source: [1]
+    custom_process_input_func: vllm_omni.model_executor.stage_input_processors.minicpm_o.talker2code2wav
+    final_output: true
+    final_output_type: audio
+    default_sampling_params:
+      temperature: 0.0
+      top_p: 1.0
+      top_k: -1
+      max_tokens: 1024
+      seed: 42
+      detokenize: true
+
+runtime:
+  enabled: true
+  defaults:
+    window_size: -1
+    max_inflight: 1
+  edges:
+    - from: 0
+      to: 1
+      window_size: -1
+    - from: 1
+      to: 2
+      window_size: -1

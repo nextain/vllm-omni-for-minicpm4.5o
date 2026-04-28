@@ -564,11 +564,13 @@ class MiniCPMOCode2Wav(nn.Module):
         # hidden state survives across chunks — chunk boundary becomes
         # seamless (no per-chunk transient click).
         #
-        # Triggered when caller supplies a ``request_id``. The previous
-        # left_context_size workaround stays as the legacy fallback below
-        # for sync (non-streaming) callers.
+        # Gated on (request_id, voice_cache): the cache path needs a
+        # non-empty prompt to seed setup_cache (the conformer / DiT
+        # encoders use kernel_size=4 which fails on the 3-token
+        # right_pad alone). Default-voice path falls back to the legacy
+        # left_context_size workaround below.
         # ════════════════════════════════════════════════════════════════
-        if request_id is not None:
+        if request_id is not None and vc_prompt_token is not None:
             from stepaudio2.token2wav import fade_in_out
 
             streams = self.__dict__["_stream_caches"]
@@ -582,14 +584,11 @@ class MiniCPMOCode2Wav(nn.Module):
             state = streams.get(request_id)
             if state is None:
                 # First chunk for this request — initialize caches.
-                if vc_prompt_token is not None:
-                    prompt_token = vc_prompt_token
-                    prompt_feat = vc_prompt_feat
-                    spk_emb = vc_spk_emb
-                else:
-                    prompt_token = torch.zeros(1, 0, dtype=torch.int32, device=device)
-                    prompt_feat = torch.zeros(1, 0, 80, dtype=dtype, device=device)
-                    spk_emb = _spk_embed.to(dtype=dtype, device=device)
+                # Cache-based path is gated above on (vc_prompt_token is
+                # not None), so we always have a real prompt here.
+                prompt_token = vc_prompt_token
+                prompt_feat = vc_prompt_feat
+                spk_emb = vc_spk_emb
 
                 # right_pad: 3 silence tokens (4218 = CosyVoice2 silence id);
                 # matches stepaudio2 stream setup, smooths prompt→generated
@@ -618,6 +617,13 @@ class MiniCPMOCode2Wav(nn.Module):
             stream_results: list[torch.Tensor] = []
             for i in range(codes.shape[0]):
                 token = codes[i : i + 1].to(dtype=torch.int32)
+                # Caller emits ``left_context_size`` overlap tokens at the
+                # head of each chunk for the legacy sync path. Cache-based
+                # streaming preserves the prior state in ``flow_cache``, so
+                # those left-context tokens would be re-inferred and produce
+                # duplicate audio. Drop them here.
+                if left_context_size > 0 and token.shape[1] > left_context_size:
+                    token = token[:, left_context_size:]
                 if token.shape[1] == 0:
                     stream_results.append(torch.zeros(1, 0, dtype=torch.float32, device=device))
                     continue

@@ -381,17 +381,20 @@ class MiniCPMOForConditionalGeneration(
                 )
             left_context_size: int = 0
             voice_cache: dict | None = None
+            request_id: str | None = None
+            last_chunk: bool = False
             if runtime_additional_information:
                 info = runtime_additional_information[0]
                 # Read structured ``OmniPayload`` keys produced by
                 # stage_input_processors/minicpm_o.talker2code2wav_async_chunk:
                 #   ``meta.left_context_size`` — chunked-prefill context
+                #   ``meta.request_id`` / ``meta.last_chunk`` — cache-based
+                #                                streaming keys for
+                #                                Code2Wav.forward
                 #   ``ref_audio`` (top-level)   — base64 WAV for voice
                 #                                  cloning, mirrors the
                 #                                  speaker/language pattern
                 meta = info.get("meta") or {}
-                request_id: str | None = None
-                last_chunk: bool = False
                 if isinstance(meta, dict):
                     left_context_size = int(meta.get("left_context_size", 0))
                     rid = meta.get("request_id")

@@ -245,18 +245,23 @@ class OmniRealtimeConnection(RealtimeConnection):
                         full_text += content
                         await self.send(ResponseAudioTranscriptDelta(delta=content))
                     elif modality == "audio":
-                        # Mask Code2Wav per-chunk vocoder initial transient
-                        # (audible "click" at every chunk boundary). Direct
-                        # measurement: each audio chunk's first sample lands
-                        # at ~18,770 (PCM16) regardless of preceding context,
-                        # so a short linear fade-in on the leading samples
-                        # ramps the spike out without altering the rest of
-                        # the chunk. Root-cause fix would be Code2Wav-side
-                        # cache-based streaming (cf. stepaudio2.token2wav
-                        # ``flow.setup_cache`` + ``flow.inference_chunk``);
-                        # this is a transport-level workaround until that
-                        # protocol change is agreed with upstream.
-                        content = _fade_in_pcm16_b64(content, fade_samples=256)
+                        # Mask the per-chunk vocoder initial transient.
+                        # Direct measurement (with cache-based streaming
+                        # active in MiniCPMOCode2Wav): every chunk's
+                        # first PCM16 sample lands at ~18,770 regardless
+                        # of preceding context — the diffusion-flow
+                        # cache and HiFi-GAN-cache crossfade we ported
+                        # from stepaudio2.token2wav.stream do not, in
+                        # this path, suppress the transient. A short
+                        # linear fade-in on the leading samples ramps
+                        # the spike out audibly without distorting the
+                        # rest of the chunk. Override length via
+                        # MINICPM_O_FADEIN_SAMPLES (set to 0 to disable
+                        # for instrumented measurement).
+                        import os as _os
+                        _fs = int(_os.environ.get("MINICPM_O_FADEIN_SAMPLES", "256") or 256)
+                        if _fs > 0:
+                            content = _fade_in_pcm16_b64(content, fade_samples=_fs)
                         await self.send(ResponseAudioDelta(delta=content))
 
         except asyncio.CancelledError:

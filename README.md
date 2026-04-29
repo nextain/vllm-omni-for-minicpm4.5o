@@ -1,3 +1,143 @@
+# nextain/vllm-omni-for-minicpm4.5o — MiniCPM-o 4.5 Contribution Fork
+
+> 🌐 **English** · [한국어](./README.ko.md)
+
+> **Fork notice**
+>
+> This is a contribution-staging fork of [`vllm-project/vllm-omni`](https://github.com/vllm-project/vllm-omni).
+> It is not a maintained release of vllm-omni; it carries one work-in-progress
+> contribution and is meant to be reviewed before opening a PR.
+>
+> - **Upstream base**: commit `b50fe1d8` (2026-04-28, *[Bugfix][CI] fix file name too long error in Omni · Doc Test with H100* #3209)
+> - **Local commits**: 10 ahead of `b50fe1d8`, none pushed back to upstream yet
+> - **Status**: under review, not yet sent to `vllm-project/vllm-omni`
+>
+> **Purpose** (two parallel goals):
+>
+> 1. **Upstream contribution** — add MiniCPM-o 4.5 omni model support
+>    (Thinker / Talker / Code2Wav 3-stage architecture, full-duplex
+>    `/v1/realtime`, audio reference voice cloning) to upstream vllm-omni.
+> 2. **AI-driven open-source contribution experiment** — the entire
+>    contribution workflow (code, tests, gap analysis, adversarial review,
+>    PR-readiness reporting) is driven by an AI coding agent (Claude Code)
+>    operating from progress documents in `.agents/`. Each external git
+>    action is gated on explicit user approval; the AI never sends to
+>    upstream/external repos on its own.
+>
+> **Review tooling**: `.claude/skills/upstream-pr-review-vllm-omni/` is a
+> Layer-2 review skill (extends the alpha-adk-level Layer-1 generic
+> upstream-pr-review skill). It encodes the verbatim reject signals from
+> previous PR #2487 (`hsliuustc0106` and the codex bot) and the
+> `adding_omni_model.md` contract into a 9-ID rubric, used to self-audit
+> our PR scope before submission. Defensively kept on disk but
+> `.gitignore`d so it never reaches the upstream PR. See
+> `.agents/progress/2026-04-29-pr-readiness-report.md` Section 2 for the
+> rubric matrix and the live audit result.
+>
+> **Context layout**:
+>
+> ```
+> .agents/progress/         (gitignored, fork-internal AI work surface)
+>   2026-04-29-baseline-recovery.md          working baseline + how it was
+>                                            re-pinned (9ec365a2 + vllm 0.18.0)
+>   2026-04-29-upstream-gap-analysis.md      upstream gap (304 commits,
+>                                            +121,800 / −27,498 lines)
+>                                            and our 119 fork-only commits
+>                                            classified by port form
+>   2026-04-29-issue-cache-based-streaming.md cache-based Code2Wav streaming
+>                                            patch plan (commits 2d46ae14 +
+>                                            7da448da)
+>   2026-04-29-phase-c-ref-audio-milestone.md voice-clone milestone + click
+>                                            fix milestone
+>   2026-04-29-pr-readiness-report.md        PR scope, adversarial-review
+>                                            matrix, e2e evidence, submit
+>                                            strategy, open questions for
+>                                            maintainers
+>   2026-04-29-development-journey.md        development history (Korean +
+>                                            English dual)
+>   2026-04-29-issues-plan.md                #1182 coordination plan
+> .claude/skills/upstream-pr-review-vllm-omni/  (gitignored, fork-internal
+>                                                Layer-2 review skill)
+> .gitignore: .agents/, .users/, .claude/skills/upstream-pr-review-vllm-omni/
+> ```
+>
+> **What changed vs upstream `b50fe1d8`** (10 commits, ~9,700 net lines added
+> across 36 files):
+>
+> ```
+>  vllm_omni/model_executor/models/minicpm_o/         Thinker/Talker/
+>    __init__.py, configuration_minicpmo.py,           Code2Wav 3-stage
+>    minicpm_o.py, minicpm_o_thinker.py,               model + bundled
+>    minicpm_o_talker.py, minicpm_o_code2wav.py,       default speaker
+>    female_spk_embedding.npy                          embedding
+>  vllm_omni/model_executor/stage_configs/            24GB sync default,
+>    minicpmo.yaml, minicpmo_48gb_2gpu.yaml,           48GB-2gpu sync,
+>    minicpmo_async_chunk.yaml                         2-gpu streaming
+>  vllm_omni/model_executor/stage_input_processors/   Talker→Code2Wav data
+>    minicpm_o.py                                      flow, OmniPayload
+>                                                      nested-schema, ref_audio
+>                                                      extraction, cache-based
+>                                                      streaming meta keys
+>  vllm_omni/model_executor/models/registry.py        +5 model entries
+>  vllm_omni/data_entry_keys.py                        OmniPayload.ref_audio +
+>                                                      Embeddings.trailing_conditioning
+>  vllm_omni/utils/ref_audio.py                        base64 WAV validator
+>  vllm_omni/entrypoints/openai/realtime/              OmniRealtimeConnection
+>    omni_connection.py, protocol.py                   (response.create/cancel,
+>                                                      session.update.ref_audio,
+>                                                      256-sample fade-in
+>                                                      transient mask)
+>  vllm_omni/entrypoints/openai/api_server.py          /v1/realtime route
+>                                                      handler swap +
+>                                                      async_chunk gate
+>                                                      carve-out for omni chat
+>  vllm_omni/entrypoints/openai/serving_chat.py        ref_audio sidechannel
+>                                                      via chat_template_kwargs
+>  docs/models/minicpm_o.md                            Model docs
+>  examples/online_serving/minicpm_o/                  demo + e2e + voice
+>                                                      clone + benchmarks
+>  tests/model_executor/models/minicpm_o/              unit tests (3)
+>  tests/e2e/offline_inference/test_minicpm_o.py       e2e smoke
+>  tests/e2e/stage_configs/minicpmo_ci.yaml            single-GPU dummy CI
+> ```
+>
+> **End-to-end verification**: 2× RTX 3090, vllm 0.19.1 (CUDA 12.8). Server
+> starts in ~110s, `/v1/realtime` first event = `session.created`,
+> `realtime_e2e_test.py` returns SUCCESS, `realtime_voice_clone.py`
+> produces a cloned-voice WAV with a different SHA from the default voice,
+> and the official MiniCPM-o demo (`MiniCPM-o-Demo-forvLLM-omni`,
+> `backend=vllm_omni` mode) runs full-duplex audio with audible voice
+> cloning.
+
+> **Lessons learned**
+>
+> Two patterns that crystallised across the previous fork
+> (`nextain/vllm-omni-old-works`, ~119 fork-only commits) and this fresh
+> contribution staging:
+>
+> 1. **Working without explicit upstream coordination makes it hard to keep
+>    pace with upstream version bumps.** Once the parallel fork accumulates
+>    a few hundred commits without buy-in, an upstream version bump
+>    (vllm 0.17 → 0.18 entrypoints refactor; the OmniPayload nested-schema
+>    migration) cascades into broken-state maintenance work — partial
+>    migration, hidden dual-feature reimplementations (we re-did
+>    `voice_cache.py`, `audio.py`, `realtime_connection.py`, the `ref_audio`
+>    request field, the OmniPayload base — all already present upstream),
+>    venv version drift, etc. Coordinating with the parallel work (#1182)
+>    or filing scoping issues from day one would have removed most of that
+>    re-work cost.
+> 2. **After many iterations on a dirty fork to land a working version,
+>    re-clone fresh upstream and port the minimum delta.** Rather than
+>    cleaning a fork that grew through many false starts, the cheaper path
+>    is: pull the latest upstream into a brand-new clone, port only the
+>    code the contribution genuinely needs (what shrunk our 119 fork-only
+>    commits + many adjacencies down to 10 well-named commits and ~9,700
+>    net lines on top of `b50fe1d8`), and use that as the PR submission
+>    surface. The dirty fork stays as a baseline reference (here renamed
+>    to `nextain/vllm-omni-old-works`).
+
+---
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/vllm-project/vllm-omni/refs/heads/main/docs/source/logos/vllm-omni-logo.png">
